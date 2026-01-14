@@ -1,7 +1,10 @@
 import type { FeatureId, FeatureState } from "@calcom/features/flags/config";
-import type { FeaturesRepository } from "@calcom/features/flags/features.repository";
+import type { ICachedFeatureRepository } from "@calcom/features/flags/repositories/CachedFeatureRepository";
+import type { ICachedTeamFeatureRepository } from "@calcom/features/flags/repositories/CachedTeamFeatureRepository";
+import type { ICachedUserFeatureRepository } from "@calcom/features/flags/repositories/CachedUserFeatureRepository";
 import { ErrorCode } from "@calcom/lib/errorCodes";
 import { ErrorWithCode } from "@calcom/lib/errors";
+import type { TeamFeatures, UserFeatures } from "@calcom/prisma/client";
 
 import { getOptInFeatureConfig, getOptInFeaturesForScope, isFeatureAllowedForScope } from "../config";
 import { applyAutoOptIn } from "../lib/applyAutoOptIn";
@@ -12,6 +15,24 @@ import type {
   IFeatureOptInService,
   ResolvedFeatureState,
 } from "./IFeatureOptInService";
+
+function teamFeatureToState(teamFeature: TeamFeatures | undefined): FeatureState {
+  if (!teamFeature) return "inherit";
+  if (teamFeature.enabled) return "enabled";
+  return "disabled";
+}
+
+function userFeatureToState(userFeature: UserFeatures | undefined): FeatureState {
+  if (!userFeature) return "inherit";
+  if (userFeature.enabled) return "enabled";
+  return "disabled";
+}
+
+export interface IFeatureOptInServiceDeps {
+  featureRepo: ICachedFeatureRepository;
+  teamFeatureRepo: ICachedTeamFeatureRepository;
+  userFeatureRepo: ICachedUserFeatureRepository;
+}
 
 type ListFeaturesForUserResult = {
   featureId: FeatureId;
@@ -33,9 +54,9 @@ type ListFeaturesForTeamResult = {
   orgState: FeatureState;
 };
 
-function getOrgState(orgId: number | null, teamStatesById: Record<number, FeatureState>): FeatureState {
+function getOrgState(orgId: number | null, teamStatesById: Record<number, TeamFeatures>): FeatureState {
   if (orgId !== null) {
-    return teamStatesById[orgId] ?? "inherit";
+    return teamFeatureToState(teamStatesById[orgId]);
   }
   return "inherit";
 }
@@ -56,11 +77,11 @@ function getTeamIdsToQuery(teamId: number, parentOrgId: number | null | undefine
 
 function getOrgStateForTeam(
   parentOrgId: number | null | undefined,
-  teamStates: Record<string, Record<number, FeatureState>>,
+  teamStates: Partial<Record<FeatureId, Record<number, TeamFeatures>>>,
   slug: FeatureId
 ): FeatureState {
   if (parentOrgId) {
-    return teamStates[slug]?.[parentOrgId] ?? "inherit";
+    return teamFeatureToState(teamStates[slug]?.[parentOrgId]);
   }
   return "inherit";
 }
@@ -70,7 +91,7 @@ function getOrgStateForTeam(
  * Computes effective states based on global, org, team, and user settings.
  */
 export class FeatureOptInService implements IFeatureOptInService {
-  constructor(private featuresRepository: FeaturesRepository) {}
+  constructor(private deps: IFeatureOptInServiceDeps) {}
 
   /**
    * Core method: Resolve feature states for a user across all their teams.
@@ -103,11 +124,11 @@ export class FeatureOptInService implements IFeatureOptInService {
     const allTeamIds = orgId !== null ? [orgId, ...teamIds] : teamIds;
 
     const [allFeatures, allTeamStates, userStates, userAutoOptIn, teamsAutoOptIn] = await Promise.all([
-      this.featuresRepository.getAllFeatures(),
-      this.featuresRepository.getTeamsFeatureStates({ teamIds: allTeamIds, featureIds }),
-      this.featuresRepository.getUserFeatureStates({ userId, featureIds }),
-      this.featuresRepository.getUserAutoOptIn(userId),
-      this.featuresRepository.getTeamsAutoOptIn(allTeamIds),
+      this.deps.featureRepo.findAll(),
+      this.deps.teamFeatureRepo.findByTeamIdsAndFeatureIds(allTeamIds, featureIds),
+      this.deps.userFeatureRepo.findByUserIdAndFeatureIds(userId, featureIds),
+      this.deps.userFeatureRepo.findAutoOptInByUserId(userId),
+      this.deps.teamFeatureRepo.findAutoOptInByTeamIds(allTeamIds),
     ]);
 
     const globalEnabledMap = new Map(allFeatures.map((feature) => [feature.slug, feature.enabled ?? false]));
@@ -135,8 +156,8 @@ export class FeatureOptInService implements IFeatureOptInService {
     orgId: number | null,
     teamIds: number[],
     globalEnabledMap: Map<string, boolean>,
-    allTeamStates: Record<string, Record<number, FeatureState>>,
-    userStates: Record<string, FeatureState>,
+    allTeamStates: Partial<Record<FeatureId, Record<number, TeamFeatures>>>,
+    userStates: Partial<Record<FeatureId, UserFeatures>>,
     teamsAutoOptIn: Record<number, boolean>,
     userAutoOptIn: boolean
   ): ResolvedFeatureState {
@@ -144,8 +165,8 @@ export class FeatureOptInService implements IFeatureOptInService {
     const teamStatesById = allTeamStates[featureId] ?? {};
 
     const orgState = getOrgState(orgId, teamStatesById);
-    const teamStates = teamIds.map((teamId) => teamStatesById[teamId] ?? "inherit");
-    const userState = userStates[featureId] ?? "inherit";
+    const teamStates = teamIds.map((teamId) => teamFeatureToState(teamStatesById[teamId]));
+    const userState = userFeatureToState(userStates[featureId]);
     const orgAutoOptIn = getOrgAutoOptIn(orgId, teamsAutoOptIn);
     const teamAutoOptIns = teamIds.map((teamId) => teamsAutoOptIn[teamId] ?? false);
 
@@ -223,17 +244,17 @@ export class FeatureOptInService implements IFeatureOptInService {
     const scopedFeatures = getOptInFeaturesForScope(scope);
 
     const [allFeatures, teamStates] = await Promise.all([
-      this.featuresRepository.getAllFeatures(),
-      this.featuresRepository.getTeamsFeatureStates({
-        teamIds: teamIdsToQuery,
-        featureIds: scopedFeatures.map((config) => config.slug),
-      }),
+      this.deps.featureRepo.findAll(),
+      this.deps.teamFeatureRepo.findByTeamIdsAndFeatureIds(
+        teamIdsToQuery,
+        scopedFeatures.map((config) => config.slug)
+      ),
     ]);
 
     const results = scopedFeatures.map((config) => {
       const globalFeature = allFeatures.find((f) => f.slug === config.slug);
       const globalEnabled = globalFeature?.enabled ?? false;
-      const teamState = teamStates[config.slug]?.[teamId] ?? "inherit";
+      const teamState = teamFeatureToState(teamStates[config.slug]?.[teamId]);
       const orgState = getOrgStateForTeam(parentOrgId, teamStates, config.slug);
 
       return { featureId: config.slug, globalEnabled, teamState, orgState };
@@ -244,7 +265,6 @@ export class FeatureOptInService implements IFeatureOptInService {
 
   /**
    * Set user's feature state.
-   * Delegates to FeaturesRepository.setUserFeatureState.
    * Throws an error if the feature is not scoped to "user".
    */
   async setUserFeatureState(
@@ -262,21 +282,15 @@ export class FeatureOptInService implements IFeatureOptInService {
     }
 
     if (state === "inherit") {
-      await this.featuresRepository.setUserFeatureState({ userId, featureId, state });
+      await this.deps.userFeatureRepo.delete(userId, featureId);
     } else {
       const { assignedBy } = input;
-      await this.featuresRepository.setUserFeatureState({
-        userId,
-        featureId,
-        state,
-        assignedBy: `user-${assignedBy}`,
-      });
+      await this.deps.userFeatureRepo.upsert(userId, featureId, state === "enabled", `user-${assignedBy}`);
     }
   }
 
   /**
    * Set team's feature state.
-   * Delegates to FeaturesRepository.setTeamFeatureState.
    * Throws an error if the feature is not scoped to the specified scope.
    */
   async setTeamFeatureState(
@@ -295,15 +309,10 @@ export class FeatureOptInService implements IFeatureOptInService {
     }
 
     if (state === "inherit") {
-      await this.featuresRepository.setTeamFeatureState({ teamId, featureId, state });
+      await this.deps.teamFeatureRepo.delete(teamId, featureId);
     } else {
       const { assignedBy } = input;
-      await this.featuresRepository.setTeamFeatureState({
-        teamId,
-        featureId,
-        state,
-        assignedBy: `user-${assignedBy}`,
-      });
+      await this.deps.teamFeatureRepo.upsert(teamId, featureId, state === "enabled", `user-${assignedBy}`);
     }
   }
 }
