@@ -1,5 +1,3 @@
-import type { z } from "zod";
-
 import { whereClauseForOrgWithSlugOrRequestedSlug } from "@calcom/ee/organizations/lib/orgDomains";
 import { getParsedTeam } from "@calcom/features/ee/teams/lib/getParsedTeam";
 import { ProfileRepository } from "@calcom/features/profile/repositories/ProfileRepository";
@@ -21,11 +19,12 @@ import type {
 } from "@calcom/prisma/client";
 import { Prisma } from "@calcom/prisma/client";
 import type { CreationSource } from "@calcom/prisma/enums";
-import { MembershipRole, BookingStatus } from "@calcom/prisma/enums";
+import { BookingStatus, MembershipRole } from "@calcom/prisma/enums";
 import { credentialForCalendarServiceSelect } from "@calcom/prisma/selects/credential";
 import { userSelect as prismaUserSelect } from "@calcom/prisma/selects/user";
 import { userMetadata } from "@calcom/prisma/zod-utils";
 import type { UpId, UserProfile } from "@calcom/types/UserProfile";
+import type { z } from "zod";
 
 export type { UserWithLegacySelectedCalendars } from "@calcom/lib/server/withSelectedCalendars";
 export { withSelectedCalendars };
@@ -424,13 +423,7 @@ export class UserRepository {
     };
   }
 
-  async findSecondaryEmailByUserIdAndEmail({
-    userId,
-    email,
-  }: {
-    userId: number;
-    email: string;
-  }) {
+  async findSecondaryEmailByUserIdAndEmail({ userId, email }: { userId: number; email: string }) {
     return this.prismaClient.secondaryEmail.findUnique({
       where: {
         userId_email: {
@@ -587,7 +580,7 @@ export class UserRepository {
     T extends {
       id: number;
       username: string | null;
-    }
+    },
   >({
     user,
   }: {
@@ -630,7 +623,7 @@ export class UserRepository {
     T extends {
       id: number;
       username: string | null;
-    }
+    },
   >({
     user,
   }: {
@@ -807,7 +800,7 @@ export class UserRepository {
             username: string | null;
             id: number;
           };
-        }
+        },
   >(entity: T) {
     if ("profile" in entity) {
       const { profile, ...entityWithoutProfile } = entity;
@@ -1503,16 +1496,21 @@ export class UserRepository {
   /**
    * Finds Cal.com users by their email addresses.
    * Used to identify which booking attendees are Cal.com users for guest availability checking.
+   * Checks both primary email and verified secondary emails using case-insensitive matching.
    */
   async findUsersByEmails({ emails }: { emails: string[] }) {
     if (!emails || emails.length === 0) {
       return [];
     }
 
-    return this.prismaClient.user.findMany({
+    const normalizedEmails = emails.map((e) => e.toLowerCase());
+
+    // Find users by primary email (case-insensitive)
+    const usersByPrimaryEmail = await this.prismaClient.user.findMany({
       where: {
         email: {
-          in: emails.map((e) => e.toLowerCase()),
+          in: normalizedEmails,
+          mode: "insensitive",
         },
       },
       select: {
@@ -1520,5 +1518,34 @@ export class UserRepository {
         email: true,
       },
     });
+
+    // Find users by verified secondary email (case-insensitive)
+    const usersBySecondaryEmail = await this.prismaClient.user.findMany({
+      where: {
+        secondaryEmails: {
+          some: {
+            email: {
+              in: normalizedEmails,
+              mode: "insensitive",
+            },
+            emailVerified: { not: null },
+          },
+        },
+      },
+      select: {
+        id: true,
+        email: true,
+      },
+    });
+
+    // Merge and dedupe results by user id
+    const userMap = new Map<number, { id: number; email: string }>();
+    for (const user of [...usersByPrimaryEmail, ...usersBySecondaryEmail]) {
+      if (!userMap.has(user.id)) {
+        userMap.set(user.id, user);
+      }
+    }
+
+    return Array.from(userMap.values());
   }
 }
