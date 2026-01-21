@@ -128,6 +128,8 @@
     "dayjs@1.11.2": "patch:dayjs@npm%3A1.11.4#./.yarn/patches/dayjs-npm-1.11.4-97921cd375.patch",
     "dayjs@^1": "patch:dayjs@npm%3A1.11.4#./.yarn/patches/dayjs-npm-1.11.4-97921cd375.patch",
     "dayjs@^1.8.29": "patch:dayjs@npm%3A1.11.4#./.yarn/patches/dayjs-npm-1.11.4-97921cd375.patch",
+    "ics@^2.37.0": "patch:ics@npm%3A2.37.0#./.yarn/patches/ics-npm-2.37.0-d364e937f2.patch",
+    "ics@2.37.0": "patch:ics@npm%3A2.37.0#./.yarn/patches/ics-npm-2.37.0-d364e937f2.patch",
     "import-in-the-middle": "1.13.1",
     "react@19.2.0": "19.2.3",
     "react@19.2.1": "19.2.3",

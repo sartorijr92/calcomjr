@@ -24991,6 +24991,16 @@ __metadata:
   languageName: node
   linkType: hard
 
+"ics@patch:ics@npm%3A2.37.0#./.yarn/patches/ics-npm-2.37.0-d364e937f2.patch::locator=calcom-monorepo%40workspace%3A.":
+  version: 2.37.0
+  resolution: "ics@patch:ics@npm%3A2.37.0#./.yarn/patches/ics-npm-2.37.0-d364e937f2.patch::version=2.37.0&hash=973164&locator=calcom-monorepo%40workspace%3A."
+  dependencies:
+    nanoid: "npm:^3.1.23"
+    yup: "npm:^0.32.9"
+  checksum: 10/96ab959f1956c1c826f7ca0565c69dbee815b595e01381341d145650e2a60440d55e56ab0b4af6c02b54df0786fa25ce1ca1f32de822c3826d570231d0e9664d
+  languageName: node
+  linkType: hard
+
 "ieee754@npm:^1.1.13, ieee754@npm:^1.2.1":
   version: 1.2.1
   resolution: "ieee754@npm:1.2.1"
