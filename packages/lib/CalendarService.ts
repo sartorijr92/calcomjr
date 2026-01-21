@@ -98,6 +98,100 @@ const getDuration = (start: string, end: string): DurationObject => ({
   minutes: dayjs(end).diff(dayjs(start), "minute"),
 });
 
+/**
+ * RFC 5545 Section 3.1: Lines should not exceed 75 octets.
+ * Folds long lines by inserting CRLF followed by a single whitespace.
+ */
+const foldLine = (line: string, maxOctets = 75): string => {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(line);
+
+  if (bytes.length <= maxOctets) {
+    return line;
+  }
+
+  const result: string[] = [];
+  let currentLine = "";
+  let currentBytes = 0;
+
+  for (const char of line) {
+    const charBytes = encoder.encode(char).length;
+    // Use 74 for continuation lines to account for the leading space
+    const limit = result.length === 0 ? maxOctets : maxOctets - 1;
+
+    if (currentBytes + charBytes > limit) {
+      result.push(currentLine);
+      currentLine = char;
+      currentBytes = charBytes;
+    } else {
+      currentLine += char;
+      currentBytes += charBytes;
+    }
+  }
+
+  if (currentLine) {
+    result.push(currentLine);
+  }
+
+  return result.join("\r\n ");
+};
+
+/**
+ * Adds SCHEDULE-AGENT=CLIENT to ATTENDEE lines to prevent CalDAV servers
+ * (Fastmail, NextCloud, etc.) from sending duplicate invitation emails.
+ * Per RFC 6638 Section 7.1, this tells the server the client handles scheduling.
+ *
+ * Handles folded lines per RFC 5545 and re-folds if needed.
+ */
+const addScheduleAgentClient = (iCalString: string): string => {
+  // Match ATTENDEE lines including any folded continuation lines (CRLF + whitespace)
+  // Case-insensitive per RFC 5545
+  return iCalString.replace(
+    /^(ATTENDEE)((?:[^\r\n]|\r?\n[ \t])*)(\r?\n(?![ \t]))/gim,
+    (match, attendee, rest, lineEnding) => {
+      // Unfold this specific line by removing CRLF + whitespace
+      const unfolded = rest.replace(/\r?\n[ \t]/g, "");
+
+      // Find the colon that separates params from value (not inside quotes)
+      // The value colon is followed by mailto:, http:, urn:, or similar
+      const valueColonMatch = unfolded.match(/:(mailto:|http:|https:|urn:)/i);
+      if (!valueColonMatch || valueColonMatch.index === undefined) {
+        // Fallback: find colon not inside quotes
+        let colonIndex = -1;
+        let inQuotes = false;
+        for (let i = 0; i < unfolded.length; i++) {
+          if (unfolded[i] === '"') inQuotes = !inQuotes;
+          if (unfolded[i] === ":" && !inQuotes) {
+            colonIndex = i;
+            break;
+          }
+        }
+        if (colonIndex === -1) return match;
+        const params = unfolded.slice(0, colonIndex);
+        const value = unfolded.slice(colonIndex);
+        // Check for exact SCHEDULE-AGENT parameter (not substring)
+        if (/[;]SCHEDULE-AGENT=/i.test(params) || /^SCHEDULE-AGENT=/i.test(params)) {
+          return foldLine(attendee + unfolded) + lineEnding;
+        }
+        const newLine = attendee + params + ";SCHEDULE-AGENT=CLIENT" + value;
+        return foldLine(newLine) + lineEnding;
+      }
+
+      const colonIndex = valueColonMatch.index;
+      const params = unfolded.slice(0, colonIndex);
+      const value = unfolded.slice(colonIndex);
+
+      // Check for exact SCHEDULE-AGENT parameter (preceded by ; or at start)
+      if (/[;]SCHEDULE-AGENT=/i.test(params) || /^SCHEDULE-AGENT=/i.test(params)) {
+        return foldLine(attendee + unfolded) + lineEnding;
+      }
+
+      const newLine = attendee + params + ";SCHEDULE-AGENT=CLIENT" + value;
+      return foldLine(newLine) + lineEnding;
+    }
+  );
+};
+
 const mapAttendees = (attendees: AttendeeInCalendarEvent[] | TeamMember[]): Attendee[] =>
   attendees.map(({ email, name }) => ({ name, email, partstat: "NEEDS-ACTION" }));
 
@@ -188,7 +282,8 @@ export default abstract class BaseCalendarService implements Calendar {
               },
               filename: `${uid}.ics`,
               // according to https://datatracker.ietf.org/doc/html/rfc4791#section-4.1, Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.
-              iCalString: iCalString.replace(/METHOD:[^\r\n]+\r\n/g, ""),
+              // RFC 6638: Add SCHEDULE-AGENT=CLIENT to prevent CalDAV servers from sending duplicate invitations
+              iCalString: addScheduleAgentClient(iCalString.replace(/METHOD:[^\r\n]+\r\n/g, "")),
               headers: this.headers,
             })
           )
@@ -256,7 +351,8 @@ export default abstract class BaseCalendarService implements Calendar {
             calendarObject: {
               url: calendarEvent.url,
               // ensures compliance with standard iCal string (known as iCal2.0 by some) required by various providers
-              data: iCalString?.replace(/METHOD:[^\r\n]+\r\n/g, ""),
+              // RFC 6638: Add SCHEDULE-AGENT=CLIENT to prevent CalDAV servers from sending duplicate invitations
+              data: addScheduleAgentClient(iCalString?.replace(/METHOD:[^\r\n]+\r\n/g, "") ?? ""),
               etag: calendarEvent?.etag,
             },
             headers: this.headers,
