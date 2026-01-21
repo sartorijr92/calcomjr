@@ -10,12 +10,16 @@ export const getCrm = async (credential: CredentialPayload, appOptions?: Record<
 
   const crmName = crmType.split("_")[0];
 
-  const crmServiceImportFn = await CrmServiceMap[crmName as keyof typeof CrmServiceMap];
+  const crmServiceGetter = CrmServiceMap[crmName as keyof typeof CrmServiceMap];
 
-  if (!crmServiceImportFn) {
+  if (!crmServiceGetter) {
     log.warn(`crm of type ${crmType} is not implemented`);
     return null;
   }
+
+  const crmServiceImportFn = await (typeof crmServiceGetter === "function"
+    ? crmServiceGetter()
+    : crmServiceGetter);
 
   const createCrmService = crmServiceImportFn.default;
 
@@ -30,3 +34,4 @@ export const getCrm = async (credential: CredentialPayload, appOptions?: Record<
 };
 
 export default getCrm;
+
