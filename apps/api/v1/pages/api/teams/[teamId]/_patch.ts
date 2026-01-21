@@ -123,11 +123,12 @@ export async function patchHandler(req: NextApiRequest) {
   }
 
   // TODO: Perhaps there is a better fix for this?
-  const cloneData: typeof data & {
+  const { bookingPageAppearance: _bpa, ...dataWithoutAppearance } = data;
+  const cloneData: typeof dataWithoutAppearance & {
     metadata: NonNullable<typeof data.metadata> | undefined;
     bookingLimits: NonNullable<typeof data.bookingLimits> | undefined;
   } = {
-    ...data,
+    ...dataWithoutAppearance,
     smsLockReviewedByAdmin: false,
     bookingLimits: data.bookingLimits === null ? {} : data.bookingLimits,
     metadata: data.metadata === null ? {} : data.metadata || undefined,
