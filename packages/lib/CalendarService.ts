@@ -101,6 +101,127 @@ const getDuration = (start: string, end: string): DurationObject => ({
 const mapAttendees = (attendees: AttendeeInCalendarEvent[] | TeamMember[]): Attendee[] =>
   attendees.map(({ email, name }) => ({ name, email, partstat: "NEEDS-ACTION" }));
 
+/**
+ * Unfolds iCalendar content lines per RFC 5545 Section 3.1.
+ * Lines that start with whitespace (space or tab) are continuation lines.
+ *
+ * @param iCalString - The iCalendar string with potentially folded lines
+ * @returns The iCalendar string with all lines unfolded
+ */
+const unfoldLines = (iCalString: string): string => {
+  // Replace CRLF or LF followed by space/tab with nothing (unfold)
+  return iCalString.replace(/\r?\n[ \t]/g, "");
+};
+
+/**
+ * Gets the byte length of a string when encoded as UTF-8.
+ * This is needed because RFC 5545 specifies a limit of 75 octets (bytes), not characters.
+ *
+ * @param str - The string to measure
+ * @returns The number of bytes in the UTF-8 encoding of the string
+ */
+const getUtf8ByteLength = (str: string): number => {
+  // Use TextEncoder to get actual UTF-8 byte length
+  return new TextEncoder().encode(str).length;
+};
+
+/**
+ * Folds iCalendar content lines per RFC 5545 Section 3.1.
+ * Lines longer than 75 octets (bytes in UTF-8) should be folded by inserting CRLF followed by a space.
+ *
+ * This implementation iterates character-by-character to ensure we never split multi-byte
+ * UTF-8 sequences, which would corrupt the data.
+ *
+ * @param iCalString - The iCalendar string with potentially long lines
+ * @returns The iCalendar string with lines properly folded
+ */
+const foldLines = (iCalString: string): string => {
+  const lines = iCalString.split(/\r?\n/);
+  const encoder = new TextEncoder();
+
+  const foldedLines = lines.map((line) => {
+    const lineBytes = encoder.encode(line);
+
+    if (lineBytes.length <= 75) {
+      return line;
+    }
+
+    // Fold line at 75 octets by inserting CRLF + space
+    // We iterate character-by-character, accumulating bytes until we hit the limit
+    const folded: string[] = [];
+    let currentSegment = "";
+    let currentByteCount = 0;
+    let isFirstSegment = true;
+
+    for (const char of line) {
+      const charBytes = encoder.encode(char).length;
+      const limit = isFirstSegment ? 75 : 74; // First line: 75 bytes, continuation: 74 bytes (space + 74)
+
+      // If adding this character would exceed the limit, start a new segment
+      if (currentByteCount + charBytes > limit) {
+        folded.push(isFirstSegment ? currentSegment : " " + currentSegment);
+        currentSegment = char;
+        currentByteCount = charBytes;
+        isFirstSegment = false;
+      } else {
+        currentSegment += char;
+        currentByteCount += charBytes;
+      }
+    }
+
+    // Don't forget the last segment
+    if (currentSegment.length > 0) {
+      folded.push(isFirstSegment ? currentSegment : " " + currentSegment);
+    }
+
+    return folded.join("\r\n");
+  });
+
+  return foldedLines.join("\r\n");
+};
+
+/**
+ * Injects SCHEDULE-AGENT=CLIENT into ORGANIZER and ATTENDEE properties of an iCalendar string.
+ * This prevents CalDAV servers from sending duplicate invitation emails.
+ *
+ * Handles RFC 5545 line folding by unfolding before processing and refolding after.
+ *
+ * @see RFC 6638 Section 7.1 - SCHEDULE-AGENT Parameter
+ * @see RFC 5545 Section 3.1 - Content Lines
+ * @param iCalString - The iCalendar string to process
+ * @returns The processed iCalendar string with SCHEDULE-AGENT injected
+ */
+const injectScheduleAgent = (iCalString: string): string => {
+  // First, remove METHOD:PUBLISH as required by RFC 4791 Section 4.1
+  // Calendar object resources in calendar collections MUST NOT specify the METHOD property
+  let processedString = iCalString.replace(/METHOD:[^\r\n]+[\r\n]+/g, "");
+
+  // Unfold lines per RFC 5545 before processing
+  processedString = unfoldLines(processedString);
+
+  // Inject SCHEDULE-AGENT=CLIENT for both ORGANIZER and ATTENDEE properties
+  const lines = processedString.split(/\r?\n/);
+  const processedLines = lines.map((line) => {
+    // Match ORGANIZER or ATTENDEE property lines
+    if (/^(ORGANIZER|ATTENDEE)[;:]/.test(line)) {
+      // Check if SCHEDULE-AGENT already exists anywhere in the line
+      if (line.includes("SCHEDULE-AGENT")) {
+        return line; // Already has SCHEDULE-AGENT, don't modify
+      }
+      // Find the position of the colon (value separator)
+      const colonIndex = line.indexOf(":");
+      if (colonIndex > 0) {
+        // Insert SCHEDULE-AGENT=CLIENT before the colon
+        return line.slice(0, colonIndex) + ";SCHEDULE-AGENT=CLIENT" + line.slice(colonIndex);
+      }
+    }
+    return line;
+  });
+
+  // Refold lines per RFC 5545 after processing
+  return foldLines(processedLines.join("\r\n"));
+};
+
 export default abstract class BaseCalendarService implements Calendar {
   private url = "";
   private credentials: Record<string, string> = {};
@@ -137,7 +258,13 @@ export default abstract class BaseCalendarService implements Calendar {
       attendees.push(...mapAttendees(teamAttendeesWithoutCurrentUser));
     }
 
-    return attendees;
+    // Deduplicate attendees by email address to prevent duplicate invitations
+    // RFC 6638: Each unique email should only appear once in the attendee list
+    const uniqueAttendees = Array.from(
+      new Map(attendees.map((attendee) => [attendee.email?.toLowerCase(), attendee])).values()
+    );
+
+    return uniqueAttendees;
   }
 
   async createEvent(event: CalendarServiceEvent, credentialId: number): Promise<NewCalendarEventType> {
@@ -187,8 +314,9 @@ export default abstract class BaseCalendarService implements Calendar {
                 url: calendar.externalId,
               },
               filename: `${uid}.ics`,
-              // according to https://datatracker.ietf.org/doc/html/rfc4791#section-4.1, Calendar object resources contained in calendar collections MUST NOT specify the iCalendar METHOD property.
-              iCalString: iCalString.replace(/METHOD:[^\r\n]+\r\n/g, ""),
+              // Process iCalendar string to inject SCHEDULE-AGENT=CLIENT and remove METHOD property
+              // This prevents CalDAV servers (like Fastmail, Nextcloud) from sending duplicate invitations
+              iCalString: injectScheduleAgent(iCalString),
               headers: this.headers,
             })
           )
@@ -255,8 +383,9 @@ export default abstract class BaseCalendarService implements Calendar {
           return updateCalendarObject({
             calendarObject: {
               url: calendarEvent.url,
-              // ensures compliance with standard iCal string (known as iCal2.0 by some) required by various providers
-              data: iCalString?.replace(/METHOD:[^\r\n]+\r\n/g, ""),
+              // Process iCalendar string to inject SCHEDULE-AGENT=CLIENT and remove METHOD property
+              // This ensures updates also prevent CalDAV servers from sending duplicate invitations
+              data: iCalString ? injectScheduleAgent(iCalString) : "",
               etag: calendarEvent?.etag,
             },
             headers: this.headers,
@@ -375,7 +504,7 @@ export default abstract class BaseCalendarService implements Calendar {
     const userTimeZone = userId ? await this.getUserTimezoneFromDB(userId) : "Europe/London";
     const events: { start: string; end: string }[] = [];
     objects.forEach((object) => {
-      if (!object || object.data == null || JSON.stringify(object.data) == "{}") return;
+      if (!object || object.data == null || JSON.stringify(object.data) === "{}") return;
       let vcalendar: ICAL.Component;
       try {
         const jcalData = ICAL.parse(sanitizeCalendarObject(object));
@@ -393,8 +522,7 @@ export default abstract class BaseCalendarService implements Calendar {
         const dtstartProperty = vevent.getFirstProperty("dtstart");
         const tzidFromDtstart = dtstartProperty ? (dtstartProperty as any).jCal[1].tzid : undefined;
         const dtstart: { [key: string]: string } | undefined = vevent?.getFirstPropertyValue("dtstart");
-        // biome-ignore lint/complexity/useLiteralKeys: accessing dynamic property from ICAL.js object
-        const timezone = dtstart ? dtstart["timezone"] : undefined;
+        const timezone = dtstart?.timezone;
         // We check if the dtstart timezone is in UTC which is actually represented by Z instead, but not recognized as that in ICAL.js as UTC
         const isUTC = timezone === "Z";
 
