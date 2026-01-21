@@ -1,10 +1,12 @@
 import { calendar_v3 } from "@googleapis/calendar";
 import { waitUntil } from "@vercel/functions";
 import { OAuth2Client } from "googleapis-common";
-import type { AuthOptions, Account, Session, User } from "next-auth";
+import type { AuthOptions, Account, Session, User, Profile } from "next-auth";
+import type { AdapterUser } from "next-auth/adapters";
 import type { JWT } from "next-auth/jwt";
 import { encode } from "next-auth/jwt";
 import type { Provider } from "next-auth/providers";
+import AzureADProvider from "next-auth/providers/azure-ad";
 import CredentialsProvider from "next-auth/providers/credentials";
 import EmailProvider from "next-auth/providers/email";
 import GoogleProvider from "next-auth/providers/google";
@@ -15,6 +17,11 @@ import {
   type GoogleCalendar,
 } from "@calcom/app-store/googlecalendar/lib/CalendarService";
 import { LicenseKeySingleton } from "@calcom/ee/common/server/LicenseKeyService";
+import {
+  IS_OUTLOOK_LOGIN_ENABLED,
+  OUTLOOK_CLIENT_ID,
+  OUTLOOK_CLIENT_SECRET,
+} from "@calcom/features/auth/lib/outlook";
 import { getBillingProviderService } from "@calcom/features/ee/billing/di/containers/Billing";
 import { CredentialRepository } from "@calcom/features/credentials/repositories/CredentialRepository";
 import type { TrackingData } from "@calcom/lib/tracking";
@@ -469,6 +476,18 @@ if (isSAMLLoginEnabled) {
   );
 }
 
+if (IS_OUTLOOK_LOGIN_ENABLED) {
+  providers.push(
+    AzureADProvider({
+      clientId: OUTLOOK_CLIENT_ID!,
+      clientSecret: OUTLOOK_CLIENT_SECRET!,
+      tenantId: process.env.AZURE_AD_TENANT_ID, // Use AZURE_AD_TENANT_ID for tenant ID
+      // Keeping allowDangerousEmailAccountLinking consistent with other providers
+      allowDangerousEmailAccountLinking: true,
+    })
+  );
+}
+
 providers.push(
   EmailProvider({
     type: "email",
@@ -484,11 +503,15 @@ function isNumber(n: string) {
 
 const calcomAdapter = CalComAdapter(prisma);
 
-const mapIdentityProvider = (providerName: string) => {
+const mapIdentityProvider = (providerName: string): IdentityProvider => {
   switch (providerName) {
     case "saml-idp":
     case "saml":
       return IdentityProvider.SAML;
+    case "azure-ad":
+      return IdentityProvider.AZUREAD;
+    case "google":
+      return IdentityProvider.GOOGLE;
     default:
       return IdentityProvider.GOOGLE;
   }
@@ -694,7 +717,7 @@ export const getOptions = ({
         if (!account.provider || !account.providerAccountId) {
           return { ...token, upId: user.profile?.upId ?? token.upId ?? null } as JWT;
         }
-        const idP = account.provider === "saml" ? IdentityProvider.SAML : IdentityProvider.GOOGLE;
+        const idP = mapIdentityProvider(account.provider);
 
         const existingUser = await prisma.user.findFirst({
           where: {
@@ -825,18 +848,14 @@ export const getOptions = ({
       };
       return calendsoSession;
     },
-    async signIn(params): Promise<boolean | string> {
-      const {
-        /**
-         * Available when Credentials provider is used - Has the value returned by authorize callback
-         */
-        user,
-        /**
-         * Available when Credentials provider is used - Has the value submitted as the body of the HTTP POST submission
-         */
-        profile,
-        account,
-      } = params;
+async signIn(params: {
+      user: User | AdapterUser;
+      account: Account | null;
+      profile?: Profile;
+      email?: { verificationRequest?: boolean };
+      credentials?: Record<string, unknown>;
+    }): Promise<boolean | string> {
+      const { user, account, profile } = params;
 
       log.debug("callbacks:signin", safeStringify(params));
 
@@ -882,12 +901,11 @@ export const getOptions = ({
         return false;
       }
       if (account?.provider) {
-        const idP: IdentityProvider = mapIdentityProvider(account.provider);
-        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore-error TODO validate email_verified key on profile
-        user.email_verified = user.email_verified || !!user.emailVerified || profile.email_verified;
+        const idP = mapIdentityProvider(account.provider);
+        // Use optional chaining for safety, especially with AdapterUser potentially having different structure initially.
+        const isEmailVerified = user.emailVerified || (profile as any)?.email_verified;
 
-        if (!user.email_verified) {
+        if (!isEmailVerified && idP !== IdentityProvider.AZUREAD) {
           log.error("Attention: SAML/Google User email is not verified in the IdP", safeStringify({ user }));
           return "/auth/error?error=unverified-email";
         }
@@ -1015,7 +1033,7 @@ export const getOptions = ({
           // if self-hosted then we can allow auto-merge of identity providers if email is verified
           if (
             !hostedCal &&
-            existingUserWithEmail.emailVerified &&
+            isEmailVerified &&
             existingUserWithEmail.identityProvider !== IdentityProvider.CAL
           ) {
             // Verify SAML IdP is authoritative before auto-merge
@@ -1073,10 +1091,12 @@ export const getOptions = ({
             }
           }
 
-          // User signs up with email/password and then tries to login with Google/SAML using the same email
+          // User signs up with email/password and then tries to login with Google/SAML/AzureAD using the same email
           if (
             existingUserWithEmail.identityProvider === IdentityProvider.CAL &&
-            (idP === IdentityProvider.GOOGLE || idP === IdentityProvider.SAML)
+            (idP === IdentityProvider.GOOGLE ||
+              idP === IdentityProvider.SAML ||
+              idP === IdentityProvider.AZUREAD)
           ) {
             // Prevent account pre-hijacking: block OAuth linking for unverified accounts
             if (!existingUserWithEmail.emailVerified) {
@@ -1113,9 +1133,29 @@ export const getOptions = ({
               `Userid ${user.id} already exists with CAL identity provider`
             );
             return `/auth/error?error=wrong-provider&provider=${existingUserWithEmail.identityProvider}`;
+            
           } else if (
             existingUserWithEmail.identityProvider === IdentityProvider.GOOGLE &&
-            idP === IdentityProvider.SAML
+            (idP === IdentityProvider.SAML || idP === IdentityProvider.AZUREAD)
+          ) {
+            await prisma.user.update({
+              where: { email: existingUserWithEmail.email },
+              // also update email to the IdP email
+              data: {
+                email: user.email.toLowerCase(),
+                identityProvider: idP,
+                identityProviderId: account.providerAccountId,
+              },
+            });
+
+            if (existingUserWithEmail.twoFactorEnabled) {
+              return loginWithTotp(existingUserWithEmail.email);
+            } else {
+              return true;
+            }
+          } else if (
+            existingUserWithEmail.identityProvider === IdentityProvider.AZUREAD &&
+            (idP === IdentityProvider.SAML || idP === IdentityProvider.GOOGLE)
           ) {
             // Verify SAML IdP is authoritative before converting account
             const samlTenant = getSamlTenant();
@@ -1167,7 +1207,7 @@ export const getOptions = ({
               emailVerified: new Date(Date.now()),
               name: user.name,
               ...(user.image && { avatarUrl: user.image }),
-              email: user.email,
+              email: user.email!,
               identityProvider: idP,
               identityProviderId: account.providerAccountId,
               ...(orgId && {
@@ -1221,7 +1261,7 @@ export const getOptions = ({
             })()
           );
 
-          if (account.twoFactorEnabled) {
+          if (newUser.twoFactorEnabled) {
             return loginWithTotp(newUser.email);
           } else {
             return true;
@@ -1265,6 +1305,12 @@ export const getOptions = ({
       // we should use NextAuth's isNewUser flag instead: https://next-auth.js.org/configuration/events#signin
       const isNewUser = new Date(user.createdDate) > new Date(Date.now() - 10 * 60 * 1000);
       if ((isENVDev || IS_CALCOM) && isNewUser) {
+        // Null check for user properties
+        const safeUserId = user.id ? user.id.toString() : "unknown";
+        const safeUserName = user.name ?? "Unknown User";
+        const safeUserEmail = user.email ?? "unknown@example.com";
+        const safeUserImage = user.image ?? undefined;
+
         if (process.env.DUB_API_KEY) {
           const clickId = getDubId();
           // check if there's a clickId (dub_id) cookie set by @dub/analytics
@@ -1298,17 +1344,28 @@ const determineProfile = ({
 }: {
   token: JWT;
   profiles: { id: number | null; upId: string }[];
-}) => {
-  // If profile switcher is disabled, we can only show the first profile.
+}): { id: number | null; upId: string } => {
+  // Filter out profiles with null id for safety when selecting a default without token hint
+  const validProfiles = profiles.filter((p) => p.id !== null) as { id: number; upId: string }[];
+
+  // If profile switcher is disabled, return the first valid profile or fallback to the first original profile if none are valid
   if (!ENABLE_PROFILE_SWITCHER) {
-    return profiles[0];
+    // We need to return the profile structure {id: number | null, upId: string}
+    const firstValid = profiles.find((p) => p.id !== null);
+    return firstValid ?? profiles[0]; // Return first valid, or first original as fallback
   }
 
+  // If a upId exists in the token, try to find the matching profile
   if (token.upId) {
-    // Otherwise use what's in the token
-    return { profileId: token.profileId, upId: token.upId as string };
+    const matchingProfile = profiles.find((p) => p.upId === token.upId);
+    if (matchingProfile) {
+      // Prefer the version with a non-null ID if it exists among validProfiles, otherwise return the match found.
+      const matchingValidProfile = validProfiles.find((p) => p.upId === token.upId);
+      return matchingValidProfile ?? matchingProfile;
+    }
   }
 
-  // If there is just one profile it has to be the one we want to log into.
-  return profiles[0];
+  // Fallback: Return the first valid profile, or the first original profile if none are valid.
+  const firstValid = profiles.find((p) => p.id !== null);
+  return firstValid ?? profiles[0];
 };

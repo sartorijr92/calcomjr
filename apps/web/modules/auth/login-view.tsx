@@ -20,6 +20,7 @@ import { useLocale } from "@calcom/lib/hooks/useLocale";
 import { trpc } from "@calcom/trpc/react";
 import { Alert } from "@calcom/ui/components/alert";
 import { Button } from "@calcom/ui/components/button";
+import { Icon } from "@calcom/ui/components/icon";
 import { EmailField, PasswordField } from "@calcom/ui/components/form";
 
 import type { inferSSRProps } from "@lib/types/inferSSRProps";
@@ -39,6 +40,10 @@ interface LoginValues {
   csrfToken: string;
 }
 
+const MicrosoftIcon = () => (
+  <img className="text-subtle mr-2 h-4 w-4" src="/microsoft-logo.svg" alt="Continue with Microsoft Icon" />
+);
+
 const GoogleIcon = () => (
   <img className="text-subtle mr-2 h-4 w-4" src="/google-icon-colored.svg" alt="Continue with Google Icon" />
 );
@@ -46,6 +51,7 @@ export type PageProps = inferSSRProps<typeof getServerSideProps>;
 export default function Login({
   csrfToken,
   isGoogleLoginEnabled,
+  isOutlookLoginEnabled,
   isSAMLLoginEnabled,
   samlTenantID,
   samlProductID,
@@ -93,10 +99,36 @@ export default function Login({
 
   callbackUrl = safeCallbackUrl || "";
 
+  const { data, isPending, error } = trpc.viewer.public.ssoConnections.useQuery();
+
+  useEffect(
+    function refactorMeWithoutEffect() {
+      if (error) {
+        setErrorMessage(error.message);
+      }
+    },
+    [error]
+  );
+
+  const displaySSOLogin = HOSTED_CAL_FEATURES
+    ? true
+    : isSAMLLoginEnabled && !isPending && data?.connectionExists;
+
   const LoginFooter = (
-    <Link href={`${WEBSITE_URL}/signup`} className="text-brand-500 font-medium">
-      {t("dont_have_an_account")}
-    </Link>
+    <div className="flex w-full flex-row items-center justify-center">
+      <Link href={`${WEBSITE_URL}/signup`} className="text-brand-500 font-medium">
+        {t("create_an_account")}
+      </Link>
+      {displaySSOLogin && <Icon name="circle" className="mx-5 h-2 w-2 fill-[#d9d9d9]" color="#d9d9d9" />}
+      {displaySSOLogin && (
+        <SAMLLogin
+          disabled={formState.isSubmitting}
+          samlTenantID={samlTenantID}
+          samlProductID={samlProductID}
+          setErrorMessage={setErrorMessage}
+        />
+      )}
+    </div>
   );
 
   const TwoFactorFooter = (
@@ -161,21 +193,6 @@ export default function Login({
     else setErrorMessage(errorMessages[res.error] || t("something_went_wrong"));
   };
 
-  const { data, isPending, error } = trpc.viewer.public.ssoConnections.useQuery();
-
-  useEffect(
-    function refactorMeWithoutEffect() {
-      if (error) {
-        setErrorMessage(error.message);
-      }
-    },
-    [error]
-  );
-
-  const displaySSOLogin = HOSTED_CAL_FEATURES
-    ? true
-    : isSAMLLoginEnabled && !isPending && data?.connectionExists;
-
   return (
     <div className="text-emphasis min-h-screen [--cal-brand-emphasis:#101010] [--cal-brand-subtle:#9CA3AF] [--cal-brand-text:white] [--cal-brand:#111827] dark:[--cal-brand-emphasis:#e1e1e1] dark:[--cal-brand-text:black] dark:[--cal-brand:white]">
       <AuthContainer
@@ -212,16 +229,25 @@ export default function Login({
                     {lastUsed === "google" && <LastUsed />}
                   </Button>
                 )}
-                {displaySSOLogin && (
-                  <SAMLLogin
-                    disabled={formState.isSubmitting}
-                    samlTenantID={samlTenantID}
-                    samlProductID={samlProductID}
-                    setErrorMessage={setErrorMessage}
-                  />
+                {isOutlookLoginEnabled && (
+                  <Button
+                    color="primary"
+                    className="w-full justify-center"
+                    data-testid="microsoft"
+                    CustomStartIcon={<MicrosoftIcon />}
+                    onClick={async (e) => {
+                      e.preventDefault();
+                      setLastUsed("microsoft");
+                      await signIn("azure-ad", {
+                        callbackUrl,
+                      });
+                    }}>
+                    <span>{t("signin_with_microsoft")}</span>
+                    {lastUsed === "microsoft" && <LastUsed />}
+                  </Button>
                 )}
               </div>
-              {(isGoogleLoginEnabled || displaySSOLogin) && (
+              {(isGoogleLoginEnabled || isOutlookLoginEnabled) && (
                 <div className="my-8">
                   <div className="relative flex items-center">
                     <div className="border-subtle grow border-t" />
