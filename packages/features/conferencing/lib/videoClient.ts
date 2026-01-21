@@ -5,6 +5,7 @@ import { DailyLocationType } from "@calcom/app-store/constants";
 import { getDailyAppKeys } from "@calcom/app-store/dailyvideo/lib/getDailyAppKeys";
 import { getVideoAdapters } from "@calcom/app-store/getVideoAdapters";
 import { sendBrokenIntegrationEmail } from "@calcom/emails/integration-email-service";
+import { withHideBranding } from "@calcom/features/profile/lib/hideBranding";
 import { getUid } from "@calcom/lib/CalEventParser";
 import { CAL_VIDEO, CAL_VIDEO_TYPE } from "@calcom/lib/constants";
 import logger from "@calcom/lib/logger";
@@ -84,7 +85,7 @@ const createMeeting = async (
     returnObject = { ...returnObject, createdEvent: createdMeeting, success: true };
     log.debug("created Meeting", safeStringify(returnObject));
   } catch (err) {
-    await sendBrokenIntegrationEmail(calEvent, "video");
+    await sendBrokenIntegrationEmail(withHideBranding(calEvent, calEvent.hideBranding ?? false), "video");
     log.error(
       "createMeeting failed",
       safeStringify(err),
@@ -113,7 +114,7 @@ const updateMeeting = async (
   const canCallUpdateMeeting = !!(credential && bookingRef);
   const updatedMeeting = canCallUpdateMeeting
     ? await firstVideoAdapter?.updateMeeting(bookingRef, calEvent).catch(async (e) => {
-        await sendBrokenIntegrationEmail(calEvent, "video");
+        await sendBrokenIntegrationEmail(withHideBranding(calEvent, calEvent.hideBranding ?? false), "video");
         log.error("updateMeeting failed", e, calEvent);
         success = false;
         return undefined;

@@ -6,6 +6,7 @@ import type BaseEmail from "@calcom/emails/templates/_base-email";
 import type { EventNameObjectType } from "@calcom/features/eventtypes/lib/eventNaming";
 import { getEventName } from "@calcom/features/eventtypes/lib/eventNaming";
 import { OrganizationSettingsRepository } from "@calcom/features/organizations/repositories/OrganizationSettingsRepository";
+import type { CalendarEventWithBranding } from "@calcom/features/profile/lib/hideBranding";
 import { formatCalEvent } from "@calcom/lib/formatCalendarEvent";
 import logger from "@calcom/lib/logger";
 import { safeStringify } from "@calcom/lib/safeStringify";
@@ -109,7 +110,7 @@ const eventTypeDisableHostEmail = (metadata?: EventTypeMetadata) => {
 };
 
 const _sendScheduledEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventNameObject?: EventNameObjectType,
   hostEmailDisabled?: boolean,
   attendeeEmailDisabled?: boolean,
@@ -172,7 +173,7 @@ export const sendReassignedScheduledEmailsAndSMS = async ({
   eventTypeMetadata,
   reassigned,
 }: {
-  calEvent: CalendarEvent;
+  calEvent: CalendarEventWithBranding;
   members: Person[];
   eventTypeMetadata?: EventTypeMetadata;
   reassigned?: { name: string | null; email: string; reason?: string; byUser?: string };
@@ -195,7 +196,7 @@ export const sendReassignedScheduledEmailsAndSMS = async ({
 };
 
 export const sendRoundRobinRescheduledEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   teamMembersAndAttendees: Person[],
   eventTypeMetadata?: EventTypeMetadata
 ) => {
@@ -246,7 +247,7 @@ export const sendReassignedUpdatedEmailsAndSMS = async ({
   eventTypeMetadata,
   showAttendees,
 }: {
-  calEvent: CalendarEvent;
+  calEvent: CalendarEventWithBranding;
   eventTypeMetadata?: EventTypeMetadata;
   showAttendees: boolean;
 }) => {
@@ -262,7 +263,7 @@ export const sendReassignedUpdatedEmailsAndSMS = async ({
 };
 
 export const sendRoundRobinCancelledEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   members: Person[],
   eventTypeMetadata?: EventTypeMetadata,
   reassignedTo?: { name: string | null; email: string; reason?: string }
@@ -286,8 +287,8 @@ export const sendRoundRobinCancelledEmailsAndSMS = async (
   await Promise.all(emailsAndSMSToSend);
 };
 
-export const sendReassignedEmailsAndSMS = async (args: {
-  calEvent: CalendarEvent;
+export const sendRoundRobinReassignedEmailsAndSMS = async (args: {
+  calEvent: CalendarEventWithBranding;
   members: Person[];
   reassignedTo: { name: string | null; email: string };
   eventTypeMetadata?: EventTypeMetadata;
@@ -313,7 +314,7 @@ export const sendReassignedEmailsAndSMS = async (args: {
 };
 
 const _sendRescheduledEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
   const calendarEvent = formatCalEvent(calEvent);
@@ -359,7 +360,7 @@ export const sendRescheduledEmailsAndSMS = withReporting(
 );
 
 export const sendRescheduledSeatEmailAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   attendee: Person,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
@@ -392,7 +393,7 @@ export const sendRescheduledSeatEmailAndSMS = async (
 };
 
 export const sendScheduledSeatsEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   invitee: Person,
   newSeat: boolean,
   showAttendees: boolean,
@@ -441,7 +442,7 @@ export const sendScheduledSeatsEmailsAndSMS = async (
 };
 
 export const sendCancelledSeatEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   cancelledAttendee: Person,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
@@ -468,7 +469,10 @@ export const sendCancelledSeatEmailsAndSMS = async (
   await cancelledSeatSMS.sendSMSToAttendee(cancelledAttendee);
 };
 
-const _sendOrganizerRequestEmail = async (calEvent: CalendarEvent, eventTypeMetadata?: EventTypeMetadata) => {
+const _sendOrganizerRequestEmail = async (
+  calEvent: CalendarEventWithBranding,
+  eventTypeMetadata?: EventTypeMetadata
+) => {
   if (eventTypeDisableHostEmail(eventTypeMetadata)) return;
   const calendarEvent = formatCalEvent(calEvent);
 
@@ -491,7 +495,7 @@ export const sendOrganizerRequestEmail = withReporting(
 );
 
 const _sendAttendeeRequestEmailAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   attendee: Person,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
@@ -510,7 +514,7 @@ export const sendAttendeeRequestEmailAndSMS = withReporting(
 );
 
 export const sendDeclinedEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
   const organizationSettings = await fetchOrganizationEmailSettings(calEvent.organizationId);
@@ -531,7 +535,7 @@ export const sendDeclinedEmailsAndSMS = async (
 };
 
 export const sendCancelledEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventNameObject: Pick<EventNameObjectType, "eventName">,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
@@ -592,7 +596,7 @@ export const sendCancelledEmailsAndSMS = async (
 };
 
 export const sendOrganizerRequestReminderEmail = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
   if (eventTypeDisableHostEmail(eventTypeMetadata)) return;
@@ -612,7 +616,7 @@ export const sendOrganizerRequestReminderEmail = async (
 };
 
 export const sendAwaitingPaymentEmailAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
   const organizationSettings = await fetchOrganizationEmailSettings(calEvent.organizationId);
@@ -661,7 +665,7 @@ export const sendRequestRescheduleEmailAndSMS = async (
 };
 
 export const sendLocationChangeEmailsAndSMS = async (
-  calEvent: CalendarEvent,
+  calEvent: CalendarEventWithBranding,
   eventTypeMetadata?: EventTypeMetadata
 ) => {
   const calendarEvent = formatCalEvent(calEvent);
@@ -695,7 +699,7 @@ export const sendLocationChangeEmailsAndSMS = async (
   const eventLocationChangedSMS = new EventLocationChangedSMS(calendarEvent);
   await eventLocationChangedSMS.sendSMSToAttendees();
 };
-export const sendAddGuestsEmails = async (calEvent: CalendarEvent, newGuests: string[]) => {
+export const sendAddGuestsEmails = async (calEvent: CalendarEventWithBranding, newGuests: string[]) => {
   const calendarEvent = formatCalEvent(calEvent);
 
   const emailsToSend: Promise<unknown>[] = [];

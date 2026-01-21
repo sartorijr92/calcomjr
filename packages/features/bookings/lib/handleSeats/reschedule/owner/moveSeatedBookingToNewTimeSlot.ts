@@ -1,8 +1,9 @@
-
+// eslint-disable-next-line no-restricted-imports
 import { cloneDeep } from "lodash";
 
 import { sendRescheduledEmailsAndSMS } from "@calcom/emails/email-manager";
 import type EventManager from "@calcom/features/bookings/lib/EventManager";
+import { shouldHideBrandingForEvent } from "@calcom/features/profile/lib/hideBranding";
 import prisma from "@calcom/prisma";
 import type { AdditionalInformation, AppsStatus } from "@calcom/types/Calendar";
 
@@ -49,6 +50,17 @@ const moveSeatedBookingToNewTimeSlot = async (
     isConfirmedByDefault,
     additionalNotes,
   } = rescheduleSeatedBookingObject;
+
+  const hideBranding = await shouldHideBrandingForEvent({
+    eventTypeId: eventType.id,
+    team: eventType.team ?? null,
+    owner: organizerUser ?? null,
+    organizationId:
+      eventType.team?.parentId ??
+      (organizerUser as { organizationId?: number | null })?.organizationId ??
+      null,
+  });
+
   let { evt } = rescheduleSeatedBookingObject;
 
   const newBooking = await updateBooking({ bookingId: seatedBooking.id, startTime: evt.startTime, endTime: evt.endTime, cancellationReason: rescheduleReason });
@@ -100,6 +112,7 @@ const moveSeatedBookingToNewTimeSlot = async (
         ...copyEvent,
         additionalNotes, // Resets back to the additionalNote input and not the override value
         cancellationReason: `$RCH$${rescheduleReason ? rescheduleReason : ""}`, // Removable code prefix to differentiate cancellation from rescheduling for email
+        hideBranding,
       },
       eventType.metadata
     );

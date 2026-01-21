@@ -1,10 +1,14 @@
 import { eventTypeAppMetadataOptionalSchema } from "@calcom/app-store/zod-utils";
 import dayjs from "@calcom/dayjs";
 import {
-  sendReassignedEmailsAndSMS,
+  sendRoundRobinReassignedEmailsAndSMS,
   sendReassignedScheduledEmailsAndSMS,
   sendReassignedUpdatedEmailsAndSMS,
 } from "@calcom/emails/email-manager";
+import {
+  withHideBranding,
+  shouldHideBrandingForEvent,
+} from "@calcom/features/profile/lib/hideBranding";
 import EventManager from "@calcom/features/bookings/lib/EventManager";
 import { getAllCredentialsIncludeServiceAccountKey } from "@calcom/features/bookings/lib/getAllCredentialsForUsersOnEvent/getAllCredentials";
 import { getEventTypesFromDB } from "@calcom/features/bookings/lib/handleNewBooking/getEventTypesFromDB";
@@ -212,6 +216,7 @@ export class ManagedEventManualReassignmentService {
         videoCallData,
         additionalInformation,
         reassignReason,
+        orgId,
         logger: reassignLogger,
       });
     }
@@ -660,6 +665,7 @@ export class ManagedEventManualReassignmentService {
     videoCallData,
     additionalInformation,
     reassignReason,
+    orgId,
     logger,
   }: {
     newBooking: ManagedEventReassignmentCreatedBooking;
@@ -673,10 +679,20 @@ export class ManagedEventManualReassignmentService {
     videoCallData: CalendarEvent["videoCallData"];
     additionalInformation: AdditionalInformation;
     reassignReason?: string;
+    orgId: number | null;
     logger: ReturnType<typeof loggerType.getSubLogger>;
   }) {
     try {
       const eventTypeMetadata = targetEventTypeDetails.metadata as EventTypeMetadata | undefined;
+
+      const hideBranding = await shouldHideBrandingForEvent({
+        eventTypeId: targetEventTypeDetails.id,
+        team: targetEventTypeDetails.team ?? null,
+        owner: targetEventTypeDetails.owner
+          ? { id: newUser.id, hideBranding: targetEventTypeDetails.owner.hideBranding }
+          : null,
+        organizationId: orgId,
+      });
 
       const bookerUrlForEmail = await getBookerBaseUrl(targetEventTypeDetails.team?.parentId ?? null);
 
@@ -731,7 +747,7 @@ export class ManagedEventManualReassignmentService {
       calEvent.additionalInformation = additionalInformation;
 
       await sendReassignedScheduledEmailsAndSMS({
-        calEvent,
+        calEvent: withHideBranding(calEvent, hideBranding),
         members: [
           {
             ...newUser,
@@ -764,8 +780,8 @@ export class ManagedEventManualReassignmentService {
           },
         };
 
-        await sendReassignedEmailsAndSMS({
-          calEvent: cancelledCalEvent,
+        await sendRoundRobinReassignedEmailsAndSMS({
+          calEvent: withHideBranding(cancelledCalEvent, hideBranding),
           members: [
             {
               ...originalUser,
@@ -783,7 +799,7 @@ export class ManagedEventManualReassignmentService {
 
       if (dayjs(calEvent.startTime).isAfter(dayjs())) {
         await sendReassignedUpdatedEmailsAndSMS({
-          calEvent,
+          calEvent: withHideBranding(calEvent, hideBranding),
           eventTypeMetadata,
           showAttendees: !!targetEventTypeDetails.seatsShowAttendees,
         });

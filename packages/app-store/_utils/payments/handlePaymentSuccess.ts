@@ -12,13 +12,14 @@ import { getAllWorkflowsFromEventType } from "@calcom/features/ee/workflows/lib/
 import { WorkflowService } from "@calcom/features/ee/workflows/lib/service/WorkflowService";
 import { getPlatformParams } from "@calcom/features/platform-oauth-client/get-platform-params";
 import { PlatformOAuthClientRepository } from "@calcom/features/platform-oauth-client/platform-oauth-client.repository";
+import { shouldHideBrandingForEvent } from "@calcom/features/profile/lib/hideBranding";
+import tasker from "@calcom/features/tasker";
 import getWebhooks from "@calcom/features/webhooks/lib/getWebhooks";
 import sendPayload from "@calcom/features/webhooks/lib/sendOrSchedulePayload";
 import type { EventPayloadType, EventTypeInfo } from "@calcom/features/webhooks/lib/sendPayload";
 import { getVideoCallUrlFromCalEvent } from "@calcom/lib/CalEventParser";
 import getOrgIdFromMemberOrTeamId from "@calcom/lib/getOrgIdFromMemberOrTeamId";
 import { getTeamIdFromEventType } from "@calcom/lib/getTeamIdFromEventType";
-import tasker from "@calcom/features/tasker";
 import { HttpError as HttpCode } from "@calcom/lib/http-error";
 import logger from "@calcom/lib/logger";
 import { safeStringify } from "@calcom/lib/safeStringify";
@@ -260,7 +261,27 @@ export async function handlePaymentSuccess(params: {
       log.debug(`handling booking request for eventId ${eventType.id}`);
     }
   } else if (areEmailsEnabled) {
-    await sendScheduledEmailsAndSMS({ ...evt }, undefined, undefined, undefined, eventType.metadata);
+    const teamId = await getTeamIdFromEventType({
+      eventType: {
+        team: { id: booking.eventType?.teamId ?? null },
+        parentId: booking?.eventType?.parentId ?? null,
+      },
+    });
+    const orgId = await getOrgIdFromMemberOrTeamId({ memberId: booking.userId, teamId });
+    const hideBranding = await shouldHideBrandingForEvent({
+      eventTypeId: booking.eventType?.id ?? 0,
+      team: booking.eventType?.team ?? null,
+      owner: userWithCredentials ?? null,
+      organizationId: orgId ?? null,
+    });
+
+    await sendScheduledEmailsAndSMS(
+      { ...evt, hideBranding },
+      undefined,
+      undefined,
+      undefined,
+      booking.eventType?.metadata as EventTypeMetadata
+    );
   }
 
   throw new HttpCode({

@@ -7,6 +7,7 @@ import { eventTypeMetaDataSchemaWithTypedApps } from "@calcom/app-store/zod-util
 import dayjs from "@calcom/dayjs";
 import { sendCancelledEmailsAndSMS } from "@calcom/emails/email-manager";
 import type { ActionSource } from "@calcom/features/booking-audit/lib/types/actionSource";
+import { withHideBranding } from "@calcom/features/profile/lib/hideBranding";
 import { getBookingEventHandlerService } from "@calcom/features/bookings/di/BookingEventHandlerService.container";
 import EventManager from "@calcom/features/bookings/lib/EventManager";
 import { getCalEventResponses } from "@calcom/features/bookings/lib/getCalEventResponses";
@@ -18,6 +19,7 @@ import { getAllWorkflowsFromEventType } from "@calcom/features/ee/workflows/lib/
 import { sendCancelledReminders } from "@calcom/features/ee/workflows/lib/reminders/reminderScheduler";
 import { WorkflowRepository } from "@calcom/features/ee/workflows/repositories/WorkflowRepository";
 import { PrismaOrgMembershipRepository } from "@calcom/features/membership/repositories/PrismaOrgMembershipRepository";
+import { shouldHideBrandingForEvent } from "@calcom/features/profile/lib/hideBranding";
 import { ProfileRepository } from "@calcom/features/profile/repositories/ProfileRepository";
 import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
 import type { GetSubscriberOptions } from "@calcom/features/webhooks/lib/getWebhooks";
@@ -340,9 +342,27 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
     userId: bookingToDelete.userId,
   });
 
-  const bookerUrl = await getBookerBaseUrl(
-    bookingToDelete.eventType?.team?.parentId ?? ownerProfile?.organizationId ?? null
-  );
+  const organizationId =
+    bookingToDelete.eventType?.team?.parentId ??
+    bookingToDelete.user?.organizationId ??
+    ownerProfile?.organizationId ??
+    null;
+
+  const bookerUrl = await getBookerBaseUrl(organizationId);
+
+  let hideBranding = false;
+
+  if (!bookingToDelete.eventTypeId) {
+    log.warn("Booking missing eventTypeId, defaulting hideBranding to false");
+    hideBranding = false;
+  } else {
+    hideBranding = await shouldHideBrandingForEvent({
+      eventTypeId: bookingToDelete.eventTypeId,
+      team: bookingToDelete.eventType?.team ?? null,
+      owner: bookingToDelete.user ?? null,
+      organizationId: organizationId,
+    });
+  }
 
   const evt: CalendarEvent = {
     bookerUrl,
@@ -396,6 +416,7 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
     iCalUID: bookingToDelete.iCalUID,
     iCalSequence: bookingToDelete.iCalSequence + 1,
     platformClientId,
+    hideBranding,
     platformRescheduleUrl,
     platformCancelUrl,
     hideOrganizerEmail: bookingToDelete.eventType?.hideOrganizerEmail,
@@ -464,7 +485,7 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
         },
       },
     },
-    hideBranding: !!bookingToDelete.eventType?.owner?.hideBranding,
+    hideBranding,
     creditCheckFn: creditService.hasAvailableCredits.bind(creditService),
   });
 
@@ -683,12 +704,18 @@ async function handler(input: CancelBookingInput, dependencies?: Dependencies) {
 
   try {
     // TODO: if emails fail try to requeue them
-    if (!platformClientId || (platformClientId && arePlatformEmailsEnabled))
+    if (!platformClientId || (platformClientId && arePlatformEmailsEnabled)) {
+      log.debug("Sending cancellation emails with branding config", {
+        hideBranding: evt.hideBranding,
+        arePlatformEmailsEnabled,
+      });
+
       await sendCancelledEmailsAndSMS(
-        evt,
+        withHideBranding(evt, hideBranding),
         { eventName: bookingToDelete?.eventType?.eventName },
         bookingToDelete?.eventType?.metadata as EventTypeMetadata
       );
+    }
   } catch (error) {
     log.error("Error deleting event", error);
   }

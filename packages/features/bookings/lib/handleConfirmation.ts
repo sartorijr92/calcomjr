@@ -15,6 +15,7 @@ import {
 import { getAllWorkflowsFromEventType } from "@calcom/features/ee/workflows/lib/getAllWorkflowsFromEventType";
 import { WorkflowService } from "@calcom/features/ee/workflows/lib/service/WorkflowService";
 import type { Workflow } from "@calcom/features/ee/workflows/lib/types";
+import { shouldHideBrandingForEvent } from "@calcom/features/profile/lib/hideBranding";
 import getWebhooks from "@calcom/features/webhooks/lib/getWebhooks";
 import { scheduleTrigger } from "@calcom/features/webhooks/lib/scheduleTrigger";
 import sendPayload from "@calcom/features/webhooks/lib/sendOrSchedulePayload";
@@ -28,10 +29,11 @@ import { distributedTracing } from "@calcom/lib/tracing/factory";
 import type { PrismaClient } from "@calcom/prisma";
 import type { Prisma } from "@calcom/prisma/client";
 import type { SchedulingType } from "@calcom/prisma/enums";
-import { BookingStatus, WebhookTriggerEvents } from "@calcom/prisma/enums";
+import { BookingStatus, WebhookTriggerEvents, WorkflowTriggerEvents } from "@calcom/prisma/enums";
 import type { PlatformClientParams } from "@calcom/prisma/zod-utils";
 import { EventTypeMetaDataSchema } from "@calcom/prisma/zod-utils";
 import type { AdditionalInformation, CalendarEvent } from "@calcom/types/Calendar";
+import logger from "@calcom/lib/logger";
 import { v4 as uuidv4 } from "uuid";
 
 import { getCalEventResponses } from "./getCalEventResponses";
@@ -108,11 +110,19 @@ export async function handleConfirmation(args: {
       title: string;
       team?: {
         parentId: number | null;
+        hideBranding: boolean | null;
+        parent: {
+          hideBranding: boolean | null;
+        } | null;
       } | null;
       teamId?: number | null;
       parentId?: number | null;
       parent?: {
         teamId: number | null;
+      } | null;
+      owner?: {
+        id: number;
+        hideBranding: boolean | null;
       } | null;
       workflows?: {
         workflow: Workflow;
@@ -123,6 +133,10 @@ export async function handleConfirmation(args: {
     smsReminderNumber: string | null;
     userId: number | null;
     location: string | null;
+    user?: {
+      id: number;
+      hideBranding: boolean | null;
+    } | null;
     status: BookingStatus;
   };
   paid?: boolean;
@@ -155,6 +169,34 @@ export async function handleConfirmation(args: {
   const results = scheduleResult.results;
   const metadata: AdditionalInformation = {};
   const workflows = await getAllWorkflowsFromEventType(eventType, booking.userId);
+
+  const log = logger.getSubLogger({ prefix: ["[handleConfirmation]"] });
+
+  const teamId = await getTeamIdFromEventType({
+    eventType: {
+      team: { id: eventType?.teamId ?? null },
+      parentId: eventType?.parentId ?? null,
+    },
+  });
+  const triggerForUser = !teamId || (teamId && eventType?.parentId);
+  const userId = triggerForUser ? booking.userId : null;
+  const orgId = await getOrgIdFromMemberOrTeamId({ memberId: userId, teamId });
+
+  const eventTypeId = eventType?.id ?? booking.eventTypeId ?? null;
+
+  let hideBranding = false;
+
+  if (!eventTypeId) {
+    log.warn("Booking missing eventTypeId, defaulting hideBranding to false");
+    hideBranding = false;
+  } else {
+    hideBranding = await shouldHideBrandingForEvent({
+      eventTypeId,
+      team: booking.eventType?.team ?? null,
+      owner: booking.user ?? null,
+      organizationId: orgId ?? null,
+    });
+  }
 
   const spanContext = distributedTracing.createSpan(traceContext, "handle_confirmation");
 
@@ -195,7 +237,7 @@ export async function handleConfirmation(args: {
 
       if (emailsEnabled) {
         await sendScheduledEmailsAndSMS(
-          { ...evt, additionalInformation: metadata },
+          { ...evt, additionalInformation: metadata, hideBranding },
           undefined,
           isHostConfirmationEmailsDisabled,
           isAttendeeConfirmationEmailDisabled,
@@ -397,19 +439,6 @@ export async function handleConfirmation(args: {
     ];
   }
 
-  const teamId = await getTeamIdFromEventType({
-    eventType: {
-      team: { id: eventType?.teamId ?? null },
-      parentId: eventType?.parentId ?? null,
-    },
-  });
-
-  const triggerForUser = !teamId || (teamId && eventType?.parentId);
-
-  const userId = triggerForUser ? booking.userId : null;
-
-  const orgId = await getOrgIdFromMemberOrTeamId({ memberId: userId, teamId });
-
   const bookerUrl = await getBookerBaseUrl(orgId ?? null);
 
   await fireBookingAcceptedEvent({
@@ -445,7 +474,7 @@ export async function handleConfirmation(args: {
           evt: evtOfBooking,
           workflows,
           requiresConfirmation: false,
-          hideBranding: !!updatedBookings[index].eventType?.owner?.hideBranding,
+          hideBranding,
           seatReferenceUid: evt.attendeeSeatId,
           isPlatformNoEmail: !emailsEnabled && Boolean(platformClientParams?.platformClientId),
           traceContext: spanContext,
@@ -458,7 +487,7 @@ export async function handleConfirmation(args: {
         workflows,
         smsReminderNumber: updatedBookings[index].smsReminderNumber,
         calendarEvent: evtOfBooking,
-        hideBranding: !!updatedBookings[index].eventType?.owner?.hideBranding,
+        hideBranding,
         isConfirmedByDefault: true,
         isNormalBookingOrFirstRecurringSlot: isFirstBooking,
         isRescheduleEvent: false,
@@ -586,6 +615,103 @@ export async function handleConfirmation(args: {
     );
 
     await Promise.all(promises);
+
+    if (paid) {
+      let paymentExternalId: string | undefined;
+      const subscriberMeetingPaid = await getWebhooks({
+        userId,
+        eventTypeId: booking.eventTypeId,
+        triggerEvent: WebhookTriggerEvents.BOOKING_PAID,
+        teamId: eventType?.teamId,
+        orgId,
+        oAuthClientId: platformClientParams?.platformClientId,
+      });
+      const bookingWithPayment = await prisma.booking.findUnique({
+        where: {
+          id: bookingId,
+        },
+        select: {
+          payment: {
+            select: {
+              id: true,
+              success: true,
+              externalId: true,
+            },
+          },
+        },
+      });
+      const successPayment = bookingWithPayment?.payment?.find((item) => item.success);
+      if (successPayment) {
+        paymentExternalId = successPayment.externalId;
+      }
+
+      const paymentMetadata = {
+        identifier: "cal.com",
+        bookingId,
+        eventTypeId: eventType?.id,
+        bookerEmail: evt.attendees[0].email,
+        eventTitle: eventType?.title,
+        externalId: paymentExternalId,
+      };
+
+      payload.paymentId = bookingWithPayment?.payment?.[0].id;
+      payload.metadata = {
+        ...(paid ? paymentMetadata : {}),
+      };
+
+      const bookingPaidSubscribers = subscriberMeetingPaid.map((sub) =>
+        sendPayload(
+          sub.secret,
+          WebhookTriggerEvents.BOOKING_PAID,
+          new Date().toISOString(),
+          sub,
+          payload
+        ).catch((e) => {
+          tracingLogger.error(
+            `Error executing webhook for event: ${WebhookTriggerEvents.BOOKING_PAID}, URL: ${sub.subscriberUrl}, bookingId: ${evt.bookingId}, bookingUid: ${evt.uid}`,
+            safeStringify(e)
+          );
+        })
+      );
+
+      // I don't need to await for this
+      Promise.all(bookingPaidSubscribers);
+
+      try {
+        const calendarEventForWorkflow = {
+          ...evt,
+          eventType: {
+            slug: updatedBookings[0].eventType?.slug || "",
+            schedulingType: updatedBookings[0].eventType?.schedulingType,
+            hosts:
+              updatedBookings[0].eventType?.hosts?.map((host) => ({
+                user: {
+                  email: host.user.email,
+                  destinationCalendar: host.user.destinationCalendar,
+                },
+              })) || [],
+          },
+          bookerUrl: bookerUrl,
+          metadata: { videoCallUrl: meetingUrl },
+        };
+
+        const creditService = new CreditService();
+
+        await WorkflowService.scheduleWorkflowsFilteredByTriggerEvent({
+          workflows,
+          smsReminderNumber: booking.smsReminderNumber,
+          calendarEvent: calendarEventForWorkflow,
+          hideBranding,
+          triggers: [WorkflowTriggerEvents.BOOKING_PAID],
+          creditCheckFn: creditService.hasAvailableCredits.bind(creditService),
+        });
+      } catch (error) {
+        tracingLogger.error(
+          "Error while scheduling workflow reminders for booking paid",
+          safeStringify(error)
+        );
+      }
+    }
   } catch (error) {
     // Silently fail
     console.error(error);

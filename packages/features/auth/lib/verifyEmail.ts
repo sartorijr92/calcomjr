@@ -1,20 +1,25 @@
-import { randomBytes, createHash } from "node:crypto";
-import { totp } from "otplib";
-
+import { createHash, randomBytes } from "node:crypto";
+import process from "node:process";
 import {
+  sendChangeOfEmailVerificationLink,
   sendEmailVerificationCode,
   sendEmailVerificationLink,
-  sendChangeOfEmailVerificationLink,
 } from "@calcom/emails/auth-email-service";
+import { TeamRepository } from "@calcom/features/ee/teams/repositories/TeamRepository";
+import { EventRepository } from "@calcom/features/eventtypes/repositories/EventRepository";
+import { EventTypeRepository } from "@calcom/features/eventtypes/repositories/eventTypeRepository";
 import { FeaturesRepository } from "@calcom/features/flags/features.repository";
+import { getHideBranding } from "@calcom/features/profile/lib/hideBranding";
+import { UserRepository } from "@calcom/features/users/repositories/UserRepository";
 import { sentrySpan } from "@calcom/features/watchlist/lib/telemetry";
 import { checkIfEmailIsBlockedInWatchlistController } from "@calcom/features/watchlist/operations/check-if-email-in-watchlist.controller";
 import { checkRateLimitAndThrowError } from "@calcom/lib/checkRateLimitAndThrowError";
 import { WEBAPP_URL } from "@calcom/lib/constants";
 import logger from "@calcom/lib/logger";
-import { hashEmail } from "@calcom/lib/server/PiiHasher";
 import { getTranslation } from "@calcom/lib/server/i18n";
+import { hashEmail } from "@calcom/lib/server/PiiHasher";
 import { prisma } from "@calcom/prisma";
+import { totp } from "otplib";
 
 const log = logger.getSubLogger({ prefix: [`[[Auth] `] });
 
@@ -25,6 +30,7 @@ interface VerifyEmailType {
   secondaryEmailId?: number;
   isVerifyingEmail?: boolean;
   isPlatform?: boolean;
+  eventTypeId?: number;
 }
 
 export const sendEmailVerification = async ({
@@ -44,7 +50,13 @@ export const sendEmailVerification = async ({
     return { ok: true, skipped: true };
   }
 
-  if (await checkIfEmailIsBlockedInWatchlistController({ email, organizationId: null, span: sentrySpan })) {
+  if (
+    await checkIfEmailIsBlockedInWatchlistController({
+      email,
+      organizationId: null,
+      span: sentrySpan,
+    })
+  ) {
     log.warn("Email is blocked - not sending verification email", email);
     return { ok: false, skipped: false };
   }
@@ -90,8 +102,15 @@ export const sendEmailVerificationByCode = async ({
   language,
   username,
   isVerifyingEmail,
+  eventTypeId,
 }: VerifyEmailType) => {
-  if (await checkIfEmailIsBlockedInWatchlistController({ email, organizationId: null, span: sentrySpan })) {
+  if (
+    await checkIfEmailIsBlockedInWatchlistController({
+      email,
+      organizationId: null,
+      span: sentrySpan,
+    })
+  ) {
     log.warn("Email is blocked - not sending verification email", email);
     return { ok: false, skipped: false };
   }
@@ -104,6 +123,30 @@ export const sendEmailVerificationByCode = async ({
   totp.options = { step: 900 };
   const code = totp.generate(secret);
 
+  let hideBranding = false;
+  if (eventTypeId) {
+    const userRepository = new UserRepository(prisma);
+    const teamRepository = new TeamRepository(prisma);
+    const eventTypeRepository = new EventTypeRepository(prisma);
+
+    let teamId: number | undefined;
+    let userId: number | undefined;
+
+    const eventType = await eventTypeRepository.findByIdIncludeHostsAndTeamMembers({
+      id: eventTypeId,
+    });
+
+    teamId = eventType?.teamId ?? undefined;
+    userId = eventType?.userId ?? undefined;
+
+    hideBranding = await getHideBranding({
+      userId,
+      teamId,
+      userRepository,
+      teamRepository,
+    });
+  }
+
   await sendEmailVerificationCode({
     language: translation,
     verificationEmailCode: code,
@@ -112,6 +155,7 @@ export const sendEmailVerificationByCode = async ({
       name: username,
     },
     isVerifyingEmail,
+    hideBranding,
   });
 
   return { ok: true, skipped: false };
@@ -144,7 +188,7 @@ export const sendChangeOfEmailVerification = async ({ user, language }: ChangeOf
       span: sentrySpan,
     })
   ) {
-    log.warn("Email is blocked - not sending verification email", user.emailFrom);
+    log.warn("Email is blocked - not sending verification email");
     return { ok: false, skipped: false };
   }
 

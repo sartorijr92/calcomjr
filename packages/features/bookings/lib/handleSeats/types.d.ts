@@ -10,6 +10,7 @@ import type { ActionSource } from "@calcom/features/booking-audit/lib/types/acti
 import type { Booking } from "../handleNewBooking/createBooking";
 import type { NewBookingEventType } from "../handleNewBooking/getEventTypesFromDB";
 import type { OriginalRescheduledBooking } from "../handleNewBooking/originalRescheduledBookingUtils";
+import type { OrganizerUser } from "../handleNewBooking/loadUsers";
 
 export type BookingSeat = Prisma.BookingSeatGetPayload<{ include: { booking: true; attendee: true } }> | null;
 export type Invitee = {
