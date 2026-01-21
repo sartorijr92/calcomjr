@@ -1,15 +1,30 @@
-import { createContainer } from "@evyweb/ioctopus";
-
+import type { WebhookFeature } from "@calcom/features/webhooks/lib/facade/WebhookFeature";
+import type { IWebhookRepository } from "@calcom/features/webhooks/lib/interface/IWebhookRepository";
+import type {
+  IBookingWebhookService,
+  IFormWebhookService,
+  IRecordingWebhookService,
+  IWebhookService,
+} from "@calcom/features/webhooks/lib/interface/services";
+import type { IWebhookProducerService } from "@calcom/features/webhooks/lib/interface/WebhookProducerService";
+import type { IWebhookNotifier } from "@calcom/features/webhooks/lib/interface/webhook";
+import type { OOOWebhookService } from "@calcom/features/webhooks/lib/service/OOOWebhookService";
+import type { WebhookTaskConsumer } from "@calcom/features/webhooks/lib/service/WebhookTaskConsumer";
+import { type Container, createContainer } from "@evyweb/ioctopus";
+import { moduleLoader as prismaModuleLoader } from "../../modules/Prisma";
 import { moduleLoader as loggerModuleLoader } from "../../shared/services/logger.service";
 import { taskerServiceModule } from "../../shared/services/tasker.service";
 import { SHARED_TOKENS } from "../../shared/shared.tokens";
-import { WEBHOOK_TOKENS } from "../Webhooks.tokens";
 import { webhookModule } from "../modules/Webhook.module";
+import { webhookProducerServiceModule } from "../modules/WebhookProducerService.module";
+import { webhookTaskConsumerModule } from "../modules/WebhookTaskConsumer.module";
+import { WEBHOOK_TOKENS } from "../Webhooks.tokens";
 
-export const webhookContainer = createContainer();
+const webhookContainer: Container = createContainer();
 
 // Load shared infrastructure
 loggerModuleLoader.loadModule(webhookContainer);
+prismaModuleLoader.loadModule(webhookContainer);
 webhookContainer.load(SHARED_TOKENS.TASKER, taskerServiceModule);
 
 // Load webhook module
@@ -23,19 +38,51 @@ webhookContainer.load(WEBHOOK_TOKENS.PAYLOAD_BUILDER_FACTORY, webhookModule);
 webhookContainer.load(WEBHOOK_TOKENS.WEBHOOK_NOTIFICATION_HANDLER, webhookModule);
 webhookContainer.load(WEBHOOK_TOKENS.WEBHOOK_NOTIFIER, webhookModule);
 
-// Service getters
-export function getBookingWebhookService() {
-  return webhookContainer.get(WEBHOOK_TOKENS.BOOKING_WEBHOOK_SERVICE);
+// Load Producer/Consumer modules
+webhookContainer.load(WEBHOOK_TOKENS.WEBHOOK_PRODUCER_SERVICE, webhookProducerServiceModule);
+webhookContainer.load(WEBHOOK_TOKENS.WEBHOOK_TASK_CONSUMER, webhookTaskConsumerModule);
+
+export { webhookContainer };
+
+/**
+ * Get the Webhook Task Consumer.
+ *
+ * This is used internally by the tasker handler (`webhookDelivery.ts`).
+ * For application code, use `getWebhookFeature().consumer` instead.
+ */
+export function getWebhookTaskConsumer(): WebhookTaskConsumer {
+  return webhookContainer.get<WebhookTaskConsumer>(WEBHOOK_TOKENS.WEBHOOK_TASK_CONSUMER);
 }
 
-export function getFormWebhookService() {
-  return webhookContainer.get(WEBHOOK_TOKENS.FORM_WEBHOOK_SERVICE);
-}
-
-export function getRecordingWebhookService() {
-  return webhookContainer.get(WEBHOOK_TOKENS.RECORDING_WEBHOOK_SERVICE);
-}
-
-export function getWebhookNotifier() {
-  return webhookContainer.get(WEBHOOK_TOKENS.WEBHOOK_NOTIFIER);
+/**
+ * Get the complete Webhook Feature facade (RECOMMENDED).
+ *
+ * This is the primary interface for webhook functionality.
+ * It provides access to all webhook services through a unified, type-safe API.
+ *
+ * Usage:
+ * ```typescript
+ * import { getWebhookFeature } from "@calcom/features/di/webhooks/containers/webhook";
+ *
+ * const webhooks = getWebhookFeature();
+ *
+ * // Queue a webhook (lightweight - Producer pattern)
+ * await webhooks.producer.queueBookingCreatedWebhook({ ... });
+ *
+ * // Or use event-specific services (legacy - will be deprecated in Phase 6)
+ * await webhooks.booking.emitBookingCreated({ ... });
+ * ```
+ */
+export function getWebhookFeature(): WebhookFeature {
+  return {
+    producer: webhookContainer.get<IWebhookProducerService>(WEBHOOK_TOKENS.WEBHOOK_PRODUCER_SERVICE),
+    consumer: webhookContainer.get<WebhookTaskConsumer>(WEBHOOK_TOKENS.WEBHOOK_TASK_CONSUMER),
+    core: webhookContainer.get<IWebhookService>(WEBHOOK_TOKENS.WEBHOOK_SERVICE),
+    booking: webhookContainer.get<IBookingWebhookService>(WEBHOOK_TOKENS.BOOKING_WEBHOOK_SERVICE),
+    form: webhookContainer.get<IFormWebhookService>(WEBHOOK_TOKENS.FORM_WEBHOOK_SERVICE),
+    recording: webhookContainer.get<IRecordingWebhookService>(WEBHOOK_TOKENS.RECORDING_WEBHOOK_SERVICE),
+    ooo: webhookContainer.get<OOOWebhookService>(WEBHOOK_TOKENS.OOO_WEBHOOK_SERVICE),
+    notifier: webhookContainer.get<IWebhookNotifier>(WEBHOOK_TOKENS.WEBHOOK_NOTIFIER),
+    repository: webhookContainer.get<IWebhookRepository>(WEBHOOK_TOKENS.WEBHOOK_REPOSITORY),
+  };
 }
